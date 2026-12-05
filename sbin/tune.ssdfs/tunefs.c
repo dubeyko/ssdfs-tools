@@ -23,10 +23,19 @@
 #define __USE_FILE_OFFSET64
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <errno.h>
+#include <string.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <libgen.h>
 #include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/statvfs.h>
+#include <sys/syscall.h>
 
 #include "ssdfs_tools.h"
 #include "tunefs.h"
@@ -34,7 +43,7 @@
 static
 void ssdfs_tunefs_show_current_configuration(struct ssdfs_tunefs_options *options)
 {
-	struct ssdfs_metadata_options *metadata;
+	struct ssdfs_tunefs_metadata_options *metadata;
 
 	metadata = &options->old_config.metadata_options;
 
@@ -283,6 +292,18 @@ void ssdfs_tunefs_show_compression(struct ssdfs_tunefs_option *option,
 					  SSDFS_LZO_COMPRESSION_STRING);
 			break;
 
+		case SSDFS_LZ4_BLOB:
+			SSDFS_TUNEFS_SHOW("%s: enable %s compression\n",
+					  subsystem,
+					  SSDFS_LZ4_COMPRESSION_STRING);
+			break;
+
+		case SSDFS_ZSTD_BLOB:
+			SSDFS_TUNEFS_SHOW("%s: enable %s compression\n",
+					  subsystem,
+					  SSDFS_ZSTD_COMPRESSION_STRING);
+			break;
+
 		default:
 			/* do nothing */
 			break;
@@ -330,37 +351,42 @@ void ssdfs_tunefs_show_migration_threshold(struct ssdfs_tunefs_option *option,
 }
 
 static inline
-void ssdfs_tunefs_show_reserved_pebs_per_fragment(struct ssdfs_tunefs_option *option,
-						  const char *subsystem)
+int is_ssdfs_tunefs_option_requested(struct ssdfs_tunefs_option *option)
 {
-	switch (option->state) {
-	case SSDFS_ENABLE_OPTION:
-		SSDFS_TUNEFS_SHOW("%s: set reserved PEBs per fragment %d\n",
-				  subsystem,
-				  option->value);
-		break;
-
-	default:
-		/* do nothing */
-		break;
-	}
+	return option->state == SSDFS_ENABLE_OPTION ||
+		option->state == SSDFS_DISABLE_OPTION;
 }
 
-static inline
-void ssdfs_tunefs_show_min_index_area_size(struct ssdfs_tunefs_option *option,
-					   const char *subsystem)
+static
+int is_ssdfs_tunefs_any_option_requested(struct ssdfs_tunefs_config_request *config)
 {
-	switch (option->state) {
-	case SSDFS_ENABLE_OPTION:
-		SSDFS_TUNEFS_SHOW("%s: set min index area size %d\n",
-				  subsystem,
-				  option->value);
-		break;
+	struct ssdfs_tunefs_option *options[] = {
+		&config->blkbmap.has_backup_copy,
+		&config->blkbmap.compression,
+		&config->blk2off_tbl.has_backup_copy,
+		&config->blk2off_tbl.compression,
+		&config->segbmap.log_pages,
+		&config->segbmap.compression,
+		&config->maptbl.log_pages,
+		&config->maptbl.compression,
+		&config->btree.lnode_log_pages,
+		&config->btree.hnode_log_pages,
+		&config->btree.inode_log_pages,
+		&config->user_data_seg.log_pages,
+		&config->user_data_seg.migration_threshold,
+		&config->user_data_seg.compression,
+	};
+	size_t i;
 
-	default:
-		/* do nothing */
-		break;
+	if (config->label.state == SSDFS_ENABLE_OPTION)
+		return SSDFS_TRUE;
+
+	for (i = 0; i < sizeof(options) / sizeof(options[0]); i++) {
+		if (is_ssdfs_tunefs_option_requested(options[i]))
+			return SSDFS_TRUE;
 	}
+
+	return SSDFS_FALSE;
 }
 
 static
@@ -403,32 +429,20 @@ void ssdfs_tunefs_show_requested_configuration(struct ssdfs_tunefs_options *opti
 
 	/* segment bitmap options */
 	segbmap = &config->segbmap;
-	ssdfs_tunefs_show_backup_copy(&segbmap->has_backup_copy,
-				      SSDFS_TUNEFS_SEGMENT_BITMAP_STRING);
 	ssdfs_tunefs_show_log_pages(&segbmap->log_pages,
 				    SSDFS_TUNEFS_SEGMENT_BITMAP_STRING);
-	ssdfs_tunefs_show_migration_threshold(&segbmap->migration_threshold,
-					      SSDFS_TUNEFS_SEGMENT_BITMAP_STRING);
 	ssdfs_tunefs_show_compression(&segbmap->compression,
 				      SSDFS_TUNEFS_SEGMENT_BITMAP_STRING);
 
 	/* PEB mapping table options */
 	maptbl = &config->maptbl;
-	ssdfs_tunefs_show_backup_copy(&maptbl->has_backup_copy,
-				      SSDFS_TUNEFS_MAPPING_TABLE_STRING);
 	ssdfs_tunefs_show_log_pages(&maptbl->log_pages,
 				    SSDFS_TUNEFS_MAPPING_TABLE_STRING);
-	ssdfs_tunefs_show_migration_threshold(&maptbl->migration_threshold,
-					      SSDFS_TUNEFS_MAPPING_TABLE_STRING);
-	ssdfs_tunefs_show_reserved_pebs_per_fragment(&maptbl->reserved_pebs_per_fragment,
-						     SSDFS_TUNEFS_MAPPING_TABLE_STRING);
 	ssdfs_tunefs_show_compression(&maptbl->compression,
 				      SSDFS_TUNEFS_MAPPING_TABLE_STRING);
 
 	/* btree options */
 	btree = &config->btree;
-	ssdfs_tunefs_show_min_index_area_size(&btree->min_index_area_size,
-						SSDFS_TUNEFS_BTREE_STRING);
 	ssdfs_tunefs_show_log_pages(&btree->lnode_log_pages,
 				    SSDFS_TUNEFS_BTREE_LNODE_STRING);
 	ssdfs_tunefs_show_log_pages(&btree->hnode_log_pages,
@@ -452,8 +466,17 @@ void ssdfs_tunefs_explain_option(struct ssdfs_tunefs_option *option,
 				 const char *option_name)
 {
 	switch (option->state) {
+	case SSDFS_IGNORE_OPTION:
+	case SSDFS_ENABLE_OPTION:
+	case SSDFS_DISABLE_OPTION:
+		/* option has not been requested or it has been accepted */
+		break;
+
 	case SSDFS_DONT_SUPPORT_OPTION:
-		SSDFS_TUNEFS_SHOW("%s don't support %d for %s\n",
+		SSDFS_TUNEFS_SHOW("%s: requested value %d of %s "
+				  "is not supported "
+				  "(it can be defined by mkfs.ssdfs only "
+				  "or it is not available in the driver).\n",
 				  subsystem,
 				  option->value,
 				  option_name);
@@ -513,6 +536,11 @@ void ssdfs_tunefs_explain_configuration_failure(struct ssdfs_tunefs_options *opt
 	/* volume label option */
 	label = &config->label;
 	switch (label->state) {
+	case SSDFS_IGNORE_OPTION:
+	case SSDFS_ENABLE_OPTION:
+		/* option has not been requested or it has been accepted */
+		break;
+
 	case SSDFS_DONT_SUPPORT_OPTION:
 		SSDFS_TUNEFS_SHOW("%s don't support %s\n",
 				  SSDFS_TUNEFS_LABEL_STRING,
@@ -558,42 +586,24 @@ void ssdfs_tunefs_explain_configuration_failure(struct ssdfs_tunefs_options *opt
 
 	/* segment bitmap options */
 	segbmap = &config->segbmap;
-	ssdfs_tunefs_explain_option(&segbmap->has_backup_copy,
-				    SSDFS_TUNEFS_SEGMENT_BITMAP_STRING,
-				    SSDFS_TUNEFS_HAS_BACKUP_OPTION_STRING);
 	ssdfs_tunefs_explain_option(&segbmap->log_pages,
 				    SSDFS_TUNEFS_SEGMENT_BITMAP_STRING,
 				    SSDFS_TUNEFS_LOG_PAGES_OPTION_STRING);
-	ssdfs_tunefs_explain_option(&segbmap->migration_threshold,
-				    SSDFS_TUNEFS_SEGMENT_BITMAP_STRING,
-				    SSDFS_TUNEFS_MIGRATION_THRESHOLD_OPTION_STRING);
 	ssdfs_tunefs_explain_option(&segbmap->compression,
 				    SSDFS_TUNEFS_SEGMENT_BITMAP_STRING,
 				    SSDFS_TUNEFS_COMPRESSION_OPTION_STRING);
 
 	/* PEB mapping table options */
 	maptbl = &config->maptbl;
-	ssdfs_tunefs_explain_option(&maptbl->has_backup_copy,
-				    SSDFS_TUNEFS_MAPPING_TABLE_STRING,
-				    SSDFS_TUNEFS_HAS_BACKUP_OPTION_STRING);
 	ssdfs_tunefs_explain_option(&maptbl->log_pages,
 				    SSDFS_TUNEFS_MAPPING_TABLE_STRING,
 				    SSDFS_TUNEFS_LOG_PAGES_OPTION_STRING);
-	ssdfs_tunefs_explain_option(&maptbl->migration_threshold,
-				    SSDFS_TUNEFS_MAPPING_TABLE_STRING,
-				    SSDFS_TUNEFS_MIGRATION_THRESHOLD_OPTION_STRING);
-	ssdfs_tunefs_explain_option(&maptbl->reserved_pebs_per_fragment,
-				    SSDFS_TUNEFS_MAPPING_TABLE_STRING,
-				    SSDFS_TUNEFS_RESERVED_PEBS4FRAG_OPTION_STRING);
 	ssdfs_tunefs_explain_option(&maptbl->compression,
 				    SSDFS_TUNEFS_MAPPING_TABLE_STRING,
 				    SSDFS_TUNEFS_COMPRESSION_OPTION_STRING);
 
 	/* btree options */
 	btree = &config->btree;
-	ssdfs_tunefs_explain_option(&btree->min_index_area_size,
-				    SSDFS_TUNEFS_BTREE_STRING,
-				    SSDFS_TUNEFS_MIN_INDEX_AREA_SZ_OPTION_STRING);
 	ssdfs_tunefs_explain_option(&btree->lnode_log_pages,
 				    SSDFS_TUNEFS_BTREE_LNODE_STRING,
 				    SSDFS_TUNEFS_LOG_PAGES_OPTION_STRING);
@@ -741,10 +751,426 @@ void ssdfs_tunefs_init_all_options(struct ssdfs_tunefs_config_request *request)
 				 SSDFS_ZLIB_BLOB);
 }
 
+/************************************************************************
+ *                 Apply request by remount of the volume               *
+ ************************************************************************/
+
+/*
+ * New mount API (Linux 5.2+). The definitions are local because
+ * <linux/mount.h> conflicts with <sys/mount.h> for older C libraries.
+ */
+#ifndef SYS_fsconfig
+#define SYS_fsconfig			431
+#endif
+#ifndef SYS_fspick
+#define SYS_fspick			433
+#endif
+
+#define SSDFS_TUNEFS_FSPICK_CLOEXEC		0x00000001
+#define SSDFS_TUNEFS_FSCONFIG_SET_FLAG		0
+#define SSDFS_TUNEFS_FSCONFIG_CMD_RECONFIGURE	7
+
+/*
+ * ssdfs_tunefs_find_mount_point() - find root of the mount
+ * @path: any file or folder of the mounted volume
+ * @mnt: buffer for mount point path [out]
+ * @mnt_size: size of the buffer
+ *
+ * The function walks up from @path while parent folder
+ * belongs to the same file system (device).
+ */
+static
+int ssdfs_tunefs_find_mount_point(const char *path, char *mnt, size_t mnt_size)
+{
+	char cur[PATH_MAX];
+	char parent[PATH_MAX];
+	struct stat st;
+	dev_t dev;
+
+	if (!realpath(path, cur))
+		return -errno;
+
+	if (stat(cur, &st) < 0)
+		return -errno;
+
+	if (!S_ISDIR(st.st_mode)) {
+		char tmp[PATH_MAX];
+
+		strncpy(tmp, cur, sizeof(tmp) - 1);
+		tmp[sizeof(tmp) - 1] = '\0';
+		strncpy(cur, dirname(tmp), sizeof(cur) - 1);
+		cur[sizeof(cur) - 1] = '\0';
+	}
+
+	dev = st.st_dev;
+
+	while (strcmp(cur, "/") != 0) {
+		char tmp[PATH_MAX];
+
+		strncpy(tmp, cur, sizeof(tmp) - 1);
+		tmp[sizeof(tmp) - 1] = '\0';
+		strncpy(parent, dirname(tmp), sizeof(parent) - 1);
+		parent[sizeof(parent) - 1] = '\0';
+
+		if (stat(parent, &st) < 0)
+			return -errno;
+
+		if (st.st_dev != dev)
+			break;
+
+		strncpy(cur, parent, sizeof(cur) - 1);
+		cur[sizeof(cur) - 1] = '\0';
+	}
+
+	if (strlen(cur) >= mnt_size)
+		return -ENAMETOOLONG;
+
+	strcpy(mnt, cur);
+	return 0;
+}
+
+/*
+ * ssdfs_tunefs_get_mount_state() - get mount state of the volume
+ * @mnt: mount point
+ * @state: mount state (RO or RW) [out]
+ */
+static
+int ssdfs_tunefs_get_mount_state(const char *mnt,
+				 enum ssdfs_tunefs_mount_state *state)
+{
+	struct statvfs st;
+
+	*state = SSDFS_TUNEFS_UNKNOWN_MOUNT_STATE;
+
+	if (statvfs(mnt, &st) < 0)
+		return -errno;
+
+	if (st.f_flag & ST_RDONLY)
+		*state = SSDFS_TUNEFS_READ_ONLY_STATE;
+	else
+		*state = SSDFS_TUNEFS_READ_WRITE_STATE;
+
+	return 0;
+}
+
+/*
+ * ssdfs_tunefs_mount_state_flag() - convert mount state into mount flag
+ * @state: mount state
+ *
+ * RETURN: "ro" or "rw" flag, or NULL for invalid state.
+ */
+static inline
+const char *ssdfs_tunefs_mount_state_flag(enum ssdfs_tunefs_mount_state state)
+{
+	switch (state) {
+	case SSDFS_TUNEFS_READ_ONLY_STATE:
+		return "ro";
+
+	case SSDFS_TUNEFS_READ_WRITE_STATE:
+		return "rw";
+
+	default:
+		/* do nothing */
+		break;
+	}
+
+	return NULL;
+}
+
+/*
+ * ssdfs_tunefs_legacy_remount() - remount by means of mount(2)
+ * @mnt: mount point
+ * @state: requested mount state (RO or RW)
+ *
+ * mount(2) with MS_REMOUNT resets per-mount flags that are not
+ * given in the call. So, the current flags are passed explicitly.
+ */
+static
+int ssdfs_tunefs_legacy_remount(const char *mnt,
+				enum ssdfs_tunefs_mount_state state)
+{
+	struct statvfs st;
+	unsigned long flags = MS_REMOUNT;
+
+	if (statvfs(mnt, &st) < 0)
+		return -errno;
+
+	if (st.f_flag & ST_NOSUID)
+		flags |= MS_NOSUID;
+	if (st.f_flag & ST_NODEV)
+		flags |= MS_NODEV;
+	if (st.f_flag & ST_NOEXEC)
+		flags |= MS_NOEXEC;
+	if (st.f_flag & ST_SYNCHRONOUS)
+		flags |= MS_SYNCHRONOUS;
+	if (st.f_flag & ST_MANDLOCK)
+		flags |= MS_MANDLOCK;
+	if (st.f_flag & ST_NOATIME)
+		flags |= MS_NOATIME;
+	if (st.f_flag & ST_NODIRATIME)
+		flags |= MS_NODIRATIME;
+	if (st.f_flag & ST_RELATIME)
+		flags |= MS_RELATIME;
+
+	switch (state) {
+	case SSDFS_TUNEFS_READ_ONLY_STATE:
+		flags |= MS_RDONLY;
+		break;
+
+	case SSDFS_TUNEFS_READ_WRITE_STATE:
+		/* MS_RDONLY is not set */
+		break;
+
+	default:
+		return -EINVAL;
+	}
+
+	if (mount(NULL, mnt, NULL, flags, NULL) < 0)
+		return -errno;
+
+	return 0;
+}
+
+/*
+ * ssdfs_tunefs_remount() - remount the volume into RO or RW state
+ * @mnt: mount point
+ * @state: requested mount state (RO or RW)
+ * @show_debug: show debug output
+ *
+ * The new mount API changes the RO/RW state of the superblock only.
+ * All other mount options and per-mount flags are kept as is.
+ * mount(2) is used if the new mount API is not available.
+ */
+static
+int ssdfs_tunefs_remount(const char *mnt,
+			 enum ssdfs_tunefs_mount_state state,
+			 int show_debug)
+{
+	const char *flag = ssdfs_tunefs_mount_state_flag(state);
+	int fd;
+	int err = 0;
+
+	if (!flag) {
+		SSDFS_ERR("invalid mount state %#x\n", state);
+		return -EINVAL;
+	}
+
+	fd = syscall(SYS_fspick, AT_FDCWD, mnt, SSDFS_TUNEFS_FSPICK_CLOEXEC);
+	if (fd < 0) {
+		if (errno == ENOSYS) {
+			SSDFS_DBG(show_debug,
+				  "fspick is not supported: use mount(2)\n");
+			return ssdfs_tunefs_legacy_remount(mnt, state);
+		}
+
+		return -errno;
+	}
+
+	if (syscall(SYS_fsconfig, fd, SSDFS_TUNEFS_FSCONFIG_SET_FLAG,
+		    flag, NULL, 0) < 0) {
+		err = -errno;
+		goto finish_remount;
+	}
+
+	if (syscall(SYS_fsconfig, fd, SSDFS_TUNEFS_FSCONFIG_CMD_RECONFIGURE,
+		    NULL, NULL, 0) < 0) {
+		err = -errno;
+		goto finish_remount;
+	}
+
+finish_remount:
+	close(fd);
+	return err;
+}
+
+static
+void ssdfs_tunefs_show_apply_now_notes(void)
+{
+	SSDFS_TUNEFS_SHOW("NOTES:\n");
+	SSDFS_TUNEFS_SHOW("(1) log pages of user data and b-tree segments: "
+			  "new value is used by segments opened from now on; "
+			  "segments that are in use keep the old value "
+			  "until the next mount.\n");
+	SSDFS_TUNEFS_SHOW("(2) log pages of segment bitmap and "
+			  "PEB mapping table: new value is used "
+			  "after the next mount.\n");
+}
+
+/*
+ * ssdfs_tunefs_set_config() - send the request to the driver
+ */
+static
+int ssdfs_tunefs_set_config(int fd, const char *path,
+			    struct ssdfs_volume_environment *env)
+{
+	int err;
+
+	SSDFS_DBG(env->generic.show_debug, "try set config\n");
+
+	err = ioctl(fd, SSDFS_IOC_TUNEFS_SET_CONFIG, &env->options);
+	if (err) {
+		int saved_errno = errno;
+
+		SSDFS_ERR("ioctl failed for %s: %s\n",
+			  path, strerror(saved_errno));
+
+		if (saved_errno == EINVAL) {
+			SSDFS_TUNEFS_SHOW("\nREJECTED OPTIONS:\n");
+			ssdfs_tunefs_explain_configuration_failure(&env->options);
+		}
+
+		return -saved_errno;
+	}
+
+	return 0;
+}
+
+/*
+ * ssdfs_tunefs_apply_now() - apply the request by remount of the volume
+ * @path: any file or folder of the mounted volume
+ * @env: volume environment
+ *
+ * (1) remount the volume into RO state (metadata is flushed);
+ * (2) send the request to the driver;
+ * (3) remount the volume into RW state (the request is applied).
+ */
+static
+int ssdfs_tunefs_apply_now(const char *path,
+			   struct ssdfs_volume_environment *env)
+{
+	char mnt[PATH_MAX];
+	enum ssdfs_tunefs_mount_state initial_state;
+	int fd;
+	int err;
+
+	err = ssdfs_tunefs_find_mount_point(path, mnt, sizeof(mnt));
+	if (err) {
+		SSDFS_ERR("unable to find mount point of %s: %s\n",
+			  path, strerror(-err));
+		return err;
+	}
+
+	SSDFS_DBG(env->generic.show_debug, "mount point: %s\n", mnt);
+
+	err = ssdfs_tunefs_get_mount_state(mnt, &initial_state);
+	if (err) {
+		SSDFS_ERR("unable to get state of %s: %s\n",
+			  mnt, strerror(-err));
+		return err;
+	}
+
+	/*
+	 * Folder is opened in read-only mode. Otherwise,
+	 * the opened file prevents remount into RO state.
+	 */
+	fd = open(mnt, O_DIRECTORY | O_RDONLY);
+	if (fd == -1) {
+		err = -errno;
+		SSDFS_ERR("unable to open %s: %s\n",
+			  mnt, strerror(errno));
+		return err;
+	}
+
+	ssdfs_tunefs_show_requested_configuration(&env->options);
+	SSDFS_TUNEFS_SHOW("\n");
+
+	if (initial_state == SSDFS_TUNEFS_READ_WRITE_STATE) {
+		SSDFS_TUNEFS_SHOW("REMOUNT %s INTO RO STATE...\n", mnt);
+
+		err = ssdfs_tunefs_remount(mnt, SSDFS_TUNEFS_READ_ONLY_STATE,
+					   env->generic.show_debug);
+		if (err) {
+			SSDFS_ERR("unable to remount %s into RO state: %s\n",
+				  mnt, strerror(-err));
+			if (err == -EBUSY) {
+				SSDFS_ERR("some files are opened for write. "
+					  "Please, close these files or "
+					  "use tune.ssdfs without "
+					  "--apply-now.\n");
+			}
+			SSDFS_ERR("nothing has been changed\n");
+			goto close_volume;
+		}
+	}
+
+	err = ssdfs_tunefs_set_config(fd, mnt, env);
+	if (err) {
+		if (initial_state == SSDFS_TUNEFS_READ_WRITE_STATE) {
+			int err2;
+
+			err2 = ssdfs_tunefs_remount(mnt,
+						SSDFS_TUNEFS_READ_WRITE_STATE,
+						env->generic.show_debug);
+			if (err2) {
+				SSDFS_ERR("unable to remount %s "
+					  "into RW state: %s\n",
+					  mnt, strerror(-err2));
+			}
+		}
+		goto close_volume;
+	}
+
+	if (initial_state == SSDFS_TUNEFS_READ_ONLY_STATE) {
+		SSDFS_TUNEFS_SHOW("\nTHE VOLUME IS MOUNTED IN RO STATE. "
+				  "NEW CONFIGURATION WILL BE APPLIED "
+				  "DURING REMOUNT INTO RW STATE "
+				  "(mount -o remount,rw %s).\n", mnt);
+		SSDFS_TUNEFS_SHOW("THE REQUEST IS DISCARDED IF THE VOLUME "
+				  "IS UNMOUNTED IN RO STATE.\n");
+		goto close_volume;
+	}
+
+	SSDFS_TUNEFS_SHOW("REMOUNT %s INTO RW STATE "
+			  "(APPLY NEW CONFIGURATION)...\n", mnt);
+
+	err = ssdfs_tunefs_remount(mnt, SSDFS_TUNEFS_READ_WRITE_STATE,
+				   env->generic.show_debug);
+	if (err) {
+		SSDFS_ERR("unable to remount %s into RW state: %s\n",
+			  mnt, strerror(-err));
+		SSDFS_ERR("the volume stays in RO state. "
+			  "New configuration will be applied "
+			  "during remount into RW state or "
+			  "it is discarded by unmount in RO state.\n");
+		goto close_volume;
+	}
+
+	memset(&env->options.new_config, 0,
+		sizeof(env->options.new_config));
+
+	err = ioctl(fd, SSDFS_IOC_TUNEFS_GET_CONFIG, &env->options);
+	if (err) {
+		err = -errno;
+		SSDFS_ERR("ioctl failed for %s: %s\n",
+			  mnt, strerror(errno));
+		goto close_volume;
+	}
+
+	SSDFS_TUNEFS_SHOW("\n");
+	ssdfs_tunefs_show_current_configuration(&env->options);
+	SSDFS_TUNEFS_SHOW("\n");
+
+	if (is_ssdfs_tunefs_any_option_requested(&env->options.new_config)) {
+		err = -EAGAIN;
+		SSDFS_ERR("new configuration has not been applied\n");
+		SSDFS_TUNEFS_SHOW("PENDING REQUEST:\n");
+		ssdfs_tunefs_show_requested_configuration(&env->options);
+		goto close_volume;
+	}
+
+	SSDFS_TUNEFS_SHOW("NEW CONFIGURATION HAS BEEN APPLIED.\n");
+	ssdfs_tunefs_show_apply_now_notes();
+
+close_volume:
+	close(fd);
+	return err;
+}
+
 int main(int argc, char *argv[])
 {
 	struct ssdfs_volume_environment env = {
 		.need_get_config = SSDFS_FALSE,
+		.apply_now = SSDFS_FALSE,
 		.generic.show_debug = SSDFS_FALSE,
 		.generic.show_info = SSDFS_TRUE,
 		.generic.device_type = SSDFS_DEVICE_TYPE_MAX,
@@ -755,6 +1181,32 @@ int main(int argc, char *argv[])
 	ssdfs_tunefs_init_all_options(&env.options.new_config);
 
 	parse_options(argc, argv, &env);
+
+	if (env.need_get_config) {
+		if (is_ssdfs_tunefs_any_option_requested(&env.options.new_config)) {
+			SSDFS_ERR("get_config option cannot be combined "
+				  "with configuration change options\n");
+			print_usage();
+			exit(EXIT_FAILURE);
+		}
+
+		if (env.apply_now) {
+			SSDFS_ERR("get_config option cannot be combined "
+				  "with apply-now option\n");
+			print_usage();
+			exit(EXIT_FAILURE);
+		}
+	} else if (!is_ssdfs_tunefs_any_option_requested(&env.options.new_config)) {
+		SSDFS_ERR("nothing to change: "
+			  "please, define at least one option\n");
+		print_usage();
+		exit(EXIT_FAILURE);
+	}
+
+	if (env.apply_now) {
+		err = ssdfs_tunefs_apply_now(argv[optind], &env);
+		exit(err ? EXIT_FAILURE : EXIT_SUCCESS);
+	}
 
 	SSDFS_DBG(env.generic.show_debug, "try open: %s\n", argv[optind]);
 
@@ -780,6 +1232,14 @@ int main(int argc, char *argv[])
 		SSDFS_DBG(env.generic.show_debug, "show current configuration\n");
 
 		ssdfs_tunefs_show_current_configuration(&env.options);
+
+		if (is_ssdfs_tunefs_any_option_requested(&env.options.new_config)) {
+			SSDFS_TUNEFS_SHOW("\n");
+			SSDFS_TUNEFS_SHOW("PENDING REQUEST "
+					  "(WILL BE APPLIED DURING UNMOUNT "
+					  "OR REMOUNT FROM RO INTO RW STATE):\n");
+			ssdfs_tunefs_show_requested_configuration(&env.options);
+		}
 	} else {
 		SSDFS_DBG(env.generic.show_debug, "show requested configuration\n");
 
@@ -787,15 +1247,9 @@ int main(int argc, char *argv[])
 
 		SSDFS_TUNEFS_SHOW("\n");
 
-		SSDFS_DBG(env.generic.show_debug, "try set config\n");
-		err = ioctl(fd, SSDFS_IOC_TUNEFS_SET_CONFIG, &env.options);
-		if (err) {
-			SSDFS_ERR("ioctl failed for %s: %s\n",
-				  argv[optind], strerror(errno));
-
-			ssdfs_tunefs_explain_configuration_failure(&env.options);
+		err = ssdfs_tunefs_set_config(fd, argv[optind], &env);
+		if (err)
 			goto tunefs_failed;
-		}
 
 		SSDFS_DBG(env.generic.show_debug, "show current configuration\n");
 
@@ -809,8 +1263,11 @@ int main(int argc, char *argv[])
 
 		SSDFS_TUNEFS_SHOW("\n");
 
-		SSDFS_TUNEFS_SHOW("PLEASE, REMOUNT THE VOLUME. "
-				  "CONFIGURATION WILL BE CHANGED DURING UNMOUNT.\n");
+		SSDFS_TUNEFS_SHOW("CONFIGURATION WILL BE CHANGED DURING "
+				  "UNMOUNT (PLEASE, UNMOUNT AND MOUNT "
+				  "THE VOLUME) OR DURING REMOUNT FROM RO "
+				  "INTO RW STATE. USE --apply-now OPTION "
+				  "TO APPLY IT RIGHT AWAY.\n");
 	}
 
 tunefs_failed:

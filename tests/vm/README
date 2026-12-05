@@ -97,3 +97,64 @@ Example (virtme-ng)
     vng --run <kernel build> --disk /tmp/ssdfs.img --user root \
         --rwdir $PWD --exec \
         "tests/vm/guest-fsck-corrupt.sh /dev/vda $PWD/logs"
+
+guest-snapshot.sh
+    Snapshots subsystem test (snapshot IOCTLs and snapshotfs.ssdfs).
+    The volume is re-created by mkfs.ssdfs several times:
+      (1) create snapshots and periodic rule, list snapshots/rules,
+          check persistence after remount;
+      (2) truncated list, modify and remove snapshot by UUID;
+      (3) remove range of snapshots, check empty tree after remount;
+      (4) remove all snapshots one by one, create snapshots in
+          the empty tree after remount;
+      (5) snapshot rules: persistence after remount (UUID, threshold,
+          number of snapshots, expiration), modify with undefined
+          threshold, rule with infinite threshold, remove rule;
+      (6) rolling window of the rule with infinite threshold:
+          SYNCFS frequency and WEEK expiration keep 168 snapshots,
+          the oldest ones are deleted, the window survives remount;
+      (7) snapshotfs.ssdfs: create, list (mode/max-number filters),
+          show details by UUID, unknown/invalid UUID, remove by UUID,
+          remove range.
+    Output: PASS/FAIL lines, the final "SSDFS-TEST: PASS|FAIL" line,
+            <log dir>/snapshot-dmesg.log.
+
+ssdfs-snapshot-test <mount point> <command> [expected count]
+    Snapshot IOCTLs test program (built by "make", not installed),
+    used by guest-snapshot.sh. Commands: create, list, rules, modify,
+    remove, rmeach, rmrange, truncate, rule, rulecheck, rulewindow,
+    modrule, rmrule. Lists use the size query
+    (buf == 0) and check the direct fetch. The truncate command checks
+    that a too small buffer receives the oldest snapshots and
+    the size of the full list. Exit code 0 if all checks passed.
+
+guest-ro-deferred.sh
+    Deferred creation of inodes btree. RO mount of a fresh volume
+    (inline inodes btree) or of a volume with empty inodes btree
+    defers the creation of generic btree until remount in RW mode:
+      (1) fresh volume: RO mount, root folder is readable, write is
+          refused, lookup of absent file fails; remount RW, create
+          files, check the files after remount;
+      (2) empty inodes btree (RW mount/umount without files):
+          the same steps;
+      (3) RO mount/umount only, then RW mount.
+    Output: PASS/FAIL lines, the final "SSDFS-TEST: PASS|FAIL" line,
+            <log dir>/ro-deferred-dmesg.log.
+
+guest-remount-race.sh
+    Race of file creation and remount into RW state. Every round
+    re-creates the volume and runs ssdfs-remount-race. Every created
+    file has to survive remount, the kernel log has to be clean.
+    DELAYS defines the delays (usec) before the remount, one round
+    per delay (default: "0 0 0 100 300 1000 3000 0 0 0").
+    Output: PASS/FAIL lines, the final "SSDFS-TEST: PASS|FAIL" line,
+            <log dir>/remount-race-dmesg.log.
+
+ssdfs-remount-race <device> <mount point> [delay in usec]
+    Remount race test program (built by "make", not installed),
+    used by guest-remount-race.sh. Mounts the volume in RO mode by
+    the new mount API (fsopen/fsmount without MOUNT_ATTR_RDONLY, so
+    only SB_RDONLY protects the volume). A child process creates
+    files while the parent remounts the volume into RW state
+    (fspick + FSCONFIG_CMD_RECONFIGURE). Prints the number of
+    created files and -EROFS errors.

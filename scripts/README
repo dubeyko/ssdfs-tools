@@ -1,0 +1,34 @@
+SSDFS tools: maintainer scripts
+===============================
+
+These scripts help to maintain ssdfs-tools. They are not installed
+and are not part of the build or of "make check".
+
+Scripts
+-------
+
+check-uapi.sh <kernel or ssdfs-driver tree>
+make check-uapi DRIVER_DIR=<kernel or ssdfs-driver tree>
+    Checks that the UAPI headers of ssdfs-tools are identical to
+    the SSDFS driver's ones:
+
+        ssdfs-tools                    driver
+        include/linux/ssdfs_fs.h    <- include/uapi/linux/ssdfs_fs.h
+        include/linux/ssdfs_ioctl.h <- include/uapi/linux/ssdfs_ioctl.h
+
+    ssdfs-tools is compiled against its own copies of these headers.
+    If the copies diverge from the driver's headers, the utilities
+    can pass the kernel IOCTL structures with the wrong layout or
+    use the wrong IOCTL numbers, and the build does not detect it.
+
+    Run it:
+      - after any change of these headers in the driver or
+        in ssdfs-tools (update the copy in include/linux/);
+      - before committing such change in either repository;
+      - before ssdfs-tools release (against the target driver);
+      - in CI, if both repositories are available.
+
+    Exit code: 0 - headers are identical;
+               1 - a header differs (the diff is printed) or is absent;
+               2 - usage error.
+    The "make check-uapi" target fails if the script fails.

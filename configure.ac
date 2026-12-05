@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause-Clear
 
 AC_PREREQ([2.69])
-AC_INIT(ssdfs-utils, 4.79, slava@dubeyko.com)
+AC_INIT(ssdfs-utils, 4.80, slava@dubeyko.com)
 AM_INIT_AUTOMAKE
 AC_CONFIG_SRCDIR([include/ssdfs_abi.h])
 AC_CONFIG_HEADERS([config.h])
@@ -121,5 +121,6 @@ AC_CONFIG_FILES([Makefile
                  sbin/test.ssdfs/Makefile
                  man/Makefile
                  tests/Makefile
-                 tests/unit/Makefile])
+                 tests/unit/Makefile
+                 tests/vm/Makefile])
 AC_OUTPUT

@@ -3256,8 +3256,18 @@ struct ssdfs_inodes_btree_node_header {
  * @type: snapshot type (PERIODIC|ONE-TIME)
  * @expiration: snapshot expiration time (WEEK|MONTH|YEAR|NEVER)
  * @frequency: taking snapshot frequency (SYNCFS|HOUR|DAY|WEEK)
- * @snapshots_threshold max number of simultaneously available snapshots
+ * @snapshots_threshold: max number of snapshots that rule creates
  * @snapshots_number: current number of created snapshots
+ *
+ * The rule expires (and it is deleted) when @snapshots_number reaches
+ * @snapshots_threshold. The rule with SSDFS_INFINITE_SNAPSHOTS_NUMBER
+ * threshold never expires: it keeps the rolling window of snapshots.
+ * The window is the number of snapshots that the rule creates during
+ * the @expiration period with the @frequency (SYNCFS is considered as
+ * HOUR, month is 4 weeks, year is 52 weeks). The oldest snapshot of
+ * the rule is deleted when the window is full. If the snapshots never
+ * expire (SSDFS_NEVER_EXPIRED), then the rule expires when
+ * @snapshots_number reaches SSDFS_INFINITE_SNAPSHOTS_NUMBER - 1.
  * @ino: root object inode ID
  * @uuid: snapshot UUID
  * @name: snapshot rule name
@@ -3409,7 +3419,16 @@ struct ssdfs_snapshot {
 
 /* snapshot flags */
 #define SSDFS_SNAPSHOT_HAS_EXTERNAL_STRING	(1 << 0)
-#define SSDFS_SNAPSHOT_FLAGS_MASK		0x1
+#define SSDFS_SNAPSHOT_CREATED_BY_RULE		(1 << 1)
+#define SSDFS_SNAPSHOT_FLAGS_MASK		0x3
+
+/*
+ * The snapshot that has been created by a snapshot rule
+ * (SSDFS_SNAPSHOT_CREATED_BY_RULE) has UUID that starts from
+ * the first SSDFS_SNAPSHOT_RULE_UUID_PREFIX_LEN bytes of the rule's
+ * UUID. The rest of UUID is the snapshot's checkpoint (big-endian).
+ */
+#define SSDFS_SNAPSHOT_RULE_UUID_PREFIX_LEN	(8)
 
 /*
  * struct ssdfs_peb2time_pair - PEB to timestamp pair

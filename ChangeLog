@@ -2,6 +2,9 @@
 *                            CHANGELOG SECTION                                 *
 ********************************************************************************
 
+v.4.80 [December 04, 2026]
+    (*) [tunefs] Rework logic.
+
 v.4.79 [November 20, 2026]
     (*) [mkfs] Fix multiple issue in SMR HDD support logic.
 

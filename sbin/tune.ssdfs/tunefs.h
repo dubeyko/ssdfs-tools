@@ -51,7 +51,6 @@
 #define SSDFS_TUNEFS_BLK2OFF_TABLE_STRING	"OFFSETS TRANSLATION TABLE"
 #define SSDFS_TUNEFS_SEGMENT_BITMAP_STRING	"SEGMENT BITMAP"
 #define SSDFS_TUNEFS_MAPPING_TABLE_STRING	"PEB MAPPING TABLE"
-#define SSDFS_TUNEFS_BTREE_STRING		"B-TREE"
 #define SSDFS_TUNEFS_BTREE_LNODE_STRING		"B-TREE: LEAF NODE"
 #define SSDFS_TUNEFS_BTREE_HNODE_STRING		"B-TREE: HYBRID NODE"
 #define SSDFS_TUNEFS_BTREE_INODE_STRING		"B-TREE: INDEX NODE"
@@ -62,20 +61,30 @@
 #define SSDFS_TUNEFS_COMPRESSION_OPTION_STRING		"compression"
 #define SSDFS_TUNEFS_LOG_PAGES_OPTION_STRING		"log_pages"
 #define SSDFS_TUNEFS_MIGRATION_THRESHOLD_OPTION_STRING	"migration_threshold"
-#define SSDFS_TUNEFS_RESERVED_PEBS4FRAG_OPTION_STRING	"reserved_pebs_per_fragment"
-#define SSDFS_TUNEFS_MIN_INDEX_AREA_SZ_OPTION_STRING	"min_index_area_size"
 
 #define SSDFS_TUNEFS_UNKNOWN_OPTION_VALUE		(-1)
 #define SSDFS_TUNEFS_UNKNOWN_RECOMMENDED_VALUE		(-1)
 
 /*
+ * Mount state of the volume
+ */
+enum ssdfs_tunefs_mount_state {
+	SSDFS_TUNEFS_UNKNOWN_MOUNT_STATE,
+	SSDFS_TUNEFS_READ_ONLY_STATE,
+	SSDFS_TUNEFS_READ_WRITE_STATE,
+	SSDFS_TUNEFS_MOUNT_STATE_MAX
+};
+
+/*
  * struct ssdfs_volume_environment - volume environment
  * @need_get_config: does it need to get current config?
+ * @apply_now: apply the request by remount (RO -> RW) of the volume
  * @options: configuration options
  * @generic: generic options
  */
 struct ssdfs_volume_environment {
 	int need_get_config;
+	int apply_now;
 	struct ssdfs_tunefs_options options;
 	struct ssdfs_environment generic;
 };

@@ -1,4 +1,4 @@
-.TH TUNE.SSDFS 8 "2025-08-30" "ssdfs-utils" "System Administration Commands"
+.TH TUNE.SSDFS 8 "2026-11-23" "ssdfs-utils" "System Administration Commands"
 .SH NAME
 tune.ssdfs \- tune volume of SSDFS file system
 .SH SYNOPSIS
@@ -12,7 +12,17 @@ This utility allows modification of various file system settings
 such as compression, backup options, and performance parameters.
 .SH OPTIONS
 .TP
-.BR \-B ", " \-\-blkbmap " " \fIhas_copy=(enable|disable),compression=(none|zlib|lzo)\fR
+.BR \-a ", " \-\-apply\-now
+Apply the new configuration right away. The utility remounts the volume into
+read-only state (metadata is flushed), sends the request to the driver, and
+remounts the volume back into read-write state. The driver applies the request
+during the remount into read-write state. The remount into read-only state fails
+if any file is opened for write; nothing is changed in this case. If the volume is
+mounted in read-only state already, the request is sent only and it is applied
+during the next remount into read-write state. Cannot be combined with
+.BR \-g .
+.TP
+.BR \-B ", " \-\-blkbmap " " \fIhas_copy=(enable|disable),compression=(none|zlib|lzo|lz4|zstd)\fR
 Block bitmap options. Control backup copy and compression settings.
 .TP
 .BR \-d ", " \-\-debug
@@ -25,22 +35,21 @@ Display help message and exit.
 Get current volume configuration and display all tunable parameters.
 .TP
 .BR \-L ", " \-\-label " " \fIlabel\fR
-Set a volume label.
+Set a volume label (up to 15 symbols).
 .TP
-.BR \-M ", " \-\-maptbl " " \fIhas_copy=(enable|disable),log_pages=value,migration_threshold=value,reserved_pebs_per_fragment=percentage,compression=(none|zlib|lzo)\fR
-PEB mapping table options. Configure backup copy, log pages, migration threshold,
-reserved PEBs per fragment (1%-80%), and compression.
+.BR \-M ", " \-\-maptbl " " \fIlog_pages=value,compression=(none|zlib|lzo|lz4|zstd)\fR
+PEB mapping table options. Configure log pages and compression.
 .TP
-.BR \-O ", " \-\-offsets_table " " \fIhas_copy=(enable|disable),compression=(none|zlib|lzo)\fR
+.BR \-O ", " \-\-offsets_table " " \fIhas_copy=(enable|disable),compression=(none|zlib|lzo|lz4|zstd)\fR
 Offsets table options. Control backup copy and compression settings.
 .TP
-.BR \-S ", " \-\-segbmap " " \fIhas_copy=(enable|disable),log_pages=value,migration_threshold=value,compression=(none|zlib|lzo)\fR
-Segment bitmap options. Configure backup copy, log pages, migration threshold, and compression.
+.BR \-S ", " \-\-segbmap " " \fIlog_pages=value,compression=(none|zlib|lzo|lz4|zstd)\fR
+Segment bitmap options. Configure log pages and compression.
 .TP
-.BR \-T ", " \-\-btree " " \fImin_index_area_size=value,leaf_node_log_pages=value,hybrid_node_log_pages=value,index_node_log_pages=value\fR
-Btrees' options. Configure index area size and log pages for different node types.
+.BR \-T ", " \-\-btree " " \fIleaf_node_log_pages=value,hybrid_node_log_pages=value,index_node_log_pages=value\fR
+Btrees' options. Configure log pages for different node types.
 .TP
-.BR \-U ", " \-\-user_data_segment " " \fIlog_pages=value,migration_threshold=value,compression=(none|zlib|lzo)\fR
+.BR \-U ", " \-\-user_data_segment " " \fIlog_pages=value,migration_threshold=value,compression=(none|zlib|lzo|lz4|zstd)\fR
 User data segment options. Configure log pages, migration threshold, and compression.
 .TP
 .BR \-V ", " \-\-version
@@ -48,20 +57,23 @@ Print version and exit.
 .SH TUNABLE PARAMETERS
 .TP
 .B Backup Copy Options
-Control whether backup copies of critical structures (block bitmap, segment bitmap,
-mapping table, offsets table) are maintained. Options: enable or disable.
+Control whether backup copies of block bitmap and offsets table are maintained.
+Options: enable or disable.
 .TP
 .B Compression Options
-Set compression type for various file system structures. Options: none, zlib, lzo.
+Set compression type for various file system structures. Options: none, zlib, lzo, lz4, zstd.
+The compressor has to be enabled in the SSDFS driver; otherwise, the request is rejected.
+Already written metadata and data keep their compression type.
 .TP
 .B Log Pages
-Configure the number of log pages for different structures.
+Configure the number of log pages for different structures. The value has to be
+a power of two that is not bigger than the erase block (in logical blocks).
+The log of segment bitmap or mapping table can be increased only (the log has to keep
+all fragments of the erase block). The log of btree nodes' segments has to keep at least
+one btree node, log header, and log footer.
 .TP
 .B Migration Threshold
-Set the maximum number of migration PEBs for segments.
-.TP
-.B Reserved PEBs per Fragment
-Configure the percentage of PEBs reserved per fragment (1%-80%).
+Set the maximum number of migration PEBs for user data segments (1 - PEBs per segment).
 .SH EXIT STATUS
 .B tune.ssdfs
 exits with status 0 on success, or with non-zero status on error.
@@ -69,6 +81,10 @@ exits with status 0 on success, or with non-zero status on error.
 Display current configuration:
 .br
 .B # tune.ssdfs -g /mnt/ssdfs
+
+Change user data compression and apply it right away (without unmount):
+.br
+.B # tune.ssdfs --apply-now -U compression=zstd /mnt/ssdfs
 
 Set volume label:
 .br
@@ -78,23 +94,45 @@ Enable backup copy for block bitmap with ZLIB compression:
 .br
 .B # tune.ssdfs -B has_copy=enable,compression=zlib /mnt/ssdfs
 
-Configure mapping table with specific settings:
+Configure mapping table's log size and compression:
 .br
-.B # tune.ssdfs -M has_copy=enable,log_pages=16,migration_threshold=10,reserved_pebs_per_fragment=20,compression=lzo /mnt/ssdfs
+.B # tune.ssdfs -M log_pages=128,compression=lzo /mnt/ssdfs
 
 Set user data segment compression:
 .br
 .B # tune.ssdfs -U compression=zlib /mnt/ssdfs
 
-Configure btree parameters:
+Configure btree nodes' log size:
 .br
-.B # tune.ssdfs -T min_index_area_size=256,leaf_node_log_pages=8 /mnt/ssdfs
+.B # tune.ssdfs -T leaf_node_log_pages=32,index_node_log_pages=32 /mnt/ssdfs
 .SH NOTES
-Some parameter changes may require unmounting and remounting the file system
-to take effect. Always backup important data before making configuration changes.
+The file system driver checks the requested configuration and saves it as a pending
+request (repeated requests are merged). The pending request is applied during unmount
+of the volume in read-write state (it is used after the next mount) or during
+remount of the volume from read-only into read-write state (it is used right away).
+Unmount of the volume in read-only state discards the pending request.
+The current configuration and the pending request can be shown by means of the
+.B \-g
+option. Root privileges are required to change the configuration.
+Always backup important data before making configuration changes.
 
-The reserved PEBs per fragment percentage affects space utilization and
-performance. Higher values provide better wear leveling but reduce available space.
+When the configuration is applied by remount, compression, backup copy flags,
+migration threshold, and volume label are used right away. The new log size of user data
+and btree segments is used by segments that are opened after the remount; segments that
+are in use keep the old log size until the next mount. The new log size of segment bitmap
+and mapping table is used after the next mount.
+
+The following parameters can be defined by
+.BR mkfs.ssdfs (8)
+only and they cannot be changed by
+.BR tune.ssdfs :
+backup copy of segment bitmap and mapping table, migration threshold of segment
+bitmap and mapping table, reserved PEBs per fragment of mapping table, and minimal
+index area size of btrees.
+
+The backup copy flags of block bitmap and offsets table are stored on the volume,
+but the driver does not create such backup copies yet.
+
 .SH SEE ALSO
 .BR mkfs.ssdfs (8),
 .BR fsck.ssdfs (8),

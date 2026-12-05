@@ -267,9 +267,9 @@ if [ -z "${CASES:-}" ]; then
 		problems+=" rc $rc (expected $EXIT_UNCORRECTED)"
 	grep -qx "  base snapshot segment: NOT FOUND" "$log" ||
 		problems+=" no explanation of missing base snapshot"
-	! grep -q "not found:" "$log" ||
+	! grep -q "^  not found:" "$log" ||
 		problems+=" other metadata are not found"
-	! grep -q "not searched" "$log" ||
+	! grep -q "^  not searched:" "$log" ||
 		problems+=" some metadata have not been searched"
 	if [ -z "$problems" ]; then
 		result $name PASS "(rc $rc)"

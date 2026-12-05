@@ -14,6 +14,7 @@
 
 #include <sys/types.h>
 #include <getopt.h>
+#include <uuid/uuid.h>
 
 #include "snapshotfs.h"
 
@@ -232,6 +233,18 @@ int is_operation_unknown(struct ssdfs_snapshot_options *options)
 	return options->operation == SSDFS_UNKNOWN_OPERATION;
 }
 
+static
+void ssdfs_snapshotfs_parse_uuid(const char *value, u8 *uuid)
+{
+	if (!value || uuid_parse(value, uuid) != 0) {
+		SSDFS_ERR("invalid snapshot id %s: "
+			  "expected UUID (for example, "
+			  "1b4e28ba-2fa1-11d2-883f-0016d3cca427)\n",
+			  value ? value : "(null)");
+		exit(EXIT_FAILURE);
+	}
+}
+
 void parse_options(int argc, char *argv[],
 		   struct ssdfs_snapshot_options *options)
 {
@@ -354,8 +367,8 @@ void parse_options(int argc, char *argv[],
 
 	options->operation = SSDFS_UNKNOWN_OPERATION;
 	options->show_debug = SSDFS_FALSE;
-	memset(options->name_buf, 0, sizeof(SSDFS_MAX_NAME_LEN));
-	memset(options->uuid_buf, 0, sizeof(SSDFS_UUID_SIZE));
+	memset(options->name_buf, 0, sizeof(options->name_buf));
+	memset(options->uuid_buf, 0, sizeof(options->uuid_buf));
 
 	while ((c = getopt_long(argc, argv, sopts, lopts, &oi)) != EOF) {
 		switch (c) {
@@ -529,8 +542,8 @@ void parse_options(int argc, char *argv[],
 					modify->name = options->name_buf;
 					break;
 				case SNAPSHOT_MODIFY_ID_OPT:
-					memcpy(options->uuid_buf, value,
-						sizeof(options->uuid_buf));
+					ssdfs_snapshotfs_parse_uuid(value,
+							options->uuid_buf);
 					modify->id = options->uuid_buf;
 					break;
 				case SNAPSHOT_MODIFY_MODE_OPT:
@@ -587,8 +600,8 @@ void parse_options(int argc, char *argv[],
 					remove->name = options->name_buf;
 					break;
 				case SNAPSHOT_REMOVE_ID_OPT:
-					memcpy(options->uuid_buf, value,
-						sizeof(options->uuid_buf));
+					ssdfs_snapshotfs_parse_uuid(value,
+							options->uuid_buf);
 					remove->id = options->uuid_buf;
 					break;
 				default:
@@ -665,8 +678,8 @@ void parse_options(int argc, char *argv[],
 							options->name_buf;
 					break;
 				case SNAPSHOT_SHOW_DETAILS_ID_OPT:
-					memcpy(options->uuid_buf, value,
-						sizeof(options->uuid_buf));
+					ssdfs_snapshotfs_parse_uuid(value,
+							options->uuid_buf);
 					options->show_details.id =
 							options->uuid_buf;
 					break;
